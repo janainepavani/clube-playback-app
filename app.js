@@ -35,7 +35,7 @@ const storage = getStorage(app);
 const S = {
   user: null, profile: null, isAdmin: false, profileFromServer: false,
   songs: [], playlists: [], filter: "all", view: "catalog", songId: null, tab: "video", showKeys: false, addTo: false,
-  plId: null, query: "", saved: new Set(), adminData: null, busy: {},
+  plId: null, query: "", saved: new Set(), extHere: new Set(), adminData: null, busy: {},
   sup: { unreadUser: false, msgs: [], threads: [], unreadAdmin: 0 }, thread: null, supDraft: ""
 };
 let unsub = [];
@@ -135,6 +135,7 @@ const PIANOTRIO_URL = "https://sun.eduzz.com/E0D64ANY91?cupom=PIANOTRIO";
 const fmtDate = ms => new Date(ms).toLocaleDateString("pt-BR");
 const tsMs = t => t && t.toMillis ? t.toMillis() : (t ? +t : 0);
 function available(songId) {
+  if (isExt(songId)) return S.extHere.has(songId);
   if (navigator.onLine) return true;
   return [...S.saved].some(k => k.startsWith(songId + "|")) && !checkExpired();
 }
@@ -164,7 +165,7 @@ onAuthStateChanged(auth, async user => {
   S.user = user; S.profile = null; S.profileFromServer = false;
   if (!user) { S.isAdmin = false; render(); return; }
   S.isAdmin = (user.email || "").toLowerCase() === ADMIN_EMAIL && user.emailVerified;
-  await refreshSaved();
+  await refreshSaved(); await refreshExt();
   const uref = doc(db, "users", user.uid);
   try {
     const snap = await getDoc(uref);
@@ -279,6 +280,71 @@ function vozCard(inAccount) {
 }
 const keyData = (s, k) => s.keys.find(x => x.key === k) || s.keys[0];
 const getPl = id => S.playlists.find(p => p.id === id);
+
+/* ---------------- áudios externos na playlist ---------------- */
+// A assinante pode colocar na playlist um áudio dela, de uma música que não está no acervo.
+// O arquivo fica só neste aparelho (banco "clube-externos", fora do offline criptografado, não é apagado com ele).
+// Na playlist vai o id "ext:..." e o nome em extNames.
+const isExt = id => typeof id === "string" && id.startsWith("ext:");
+const plItems = p => (p.items || []).filter(id => isExt(id) || byId(id));
+const extName = (p, id) => (p && p.extNames && p.extNames[id]) || "Áudio externo";
+const itemName = (p, id) => isExt(id) ? extName(p, id) : byId(id).name;
+const EXT_MAX = 80 * 1048576;
+let extDbp;
+function extDb() {
+  if (!extDbp) extDbp = new Promise((res, rej) => {
+    const r = indexedDB.open("clube-externos", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("audios");
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  });
+  return extDbp;
+}
+const extDo = (mode, fn) => extDb().then(d => new Promise((res, rej) => { const t = d.transaction("audios", mode); const r = fn(t.objectStore("audios")); t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); }));
+const extGet = id => extDo("readonly", st => st.get(id)).then(r => r ? new Blob([r.buf], { type: r.type || "audio/mpeg" }) : null);
+const extDel = id => extDo("readwrite", st => st.delete(id));
+async function refreshExt() { try { S.extHere = new Set(await extDo("readonly", st => st.getAllKeys())); } catch (e) { S.extHere = new Set(); } }
+async function addExtToPlaylist(file) {
+  const p = getPl(S.plId); if (!p || !file) return;
+  if (!/^audio\//.test(file.type) && !/\.(mp3|m4a|aac|wav|aif|aiff|ogg|flac)$/i.test(file.name)) return toast("Escolha um arquivo de áudio (MP3, M4A, WAV).");
+  if (file.size > EXT_MAX) return toast("Áudio grande demais (até 80 MB). Use MP3 ou M4A.");
+  const base = file.name.replace(/\.[^.]+$/, "").replace(/[_]+/g, " ").trim();
+  const name = (prompt("Nome da música na playlist:", base) || "").trim(); if (!name) return;
+  const id = "ext:" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+  try {
+    const buf = await file.arrayBuffer();
+    await extDo("readwrite", st => st.put({ buf, type: file.type || "", name: file.name, savedAt: Date.now() }, id));
+  } catch (e) { console.warn(e); return toast("Não consegui guardar o áudio neste aparelho. Veja se há espaço livre."); }
+  S.extHere.add(id);
+  await updateDoc(doc(db, "users", S.user.uid, "playlists", p.id), { items: [...(p.items || []), id], extNames: { ...(p.extNames || {}), [id]: name }, updatedAt: serverTimestamp() });
+  toast(name + " entrou na playlist.");
+}
+// tira da playlist e apaga o arquivo se nenhuma outra playlist usa
+async function forgetExt(id) {
+  if (S.playlists.some(p => (p.items || []).includes(id))) return;
+  try { await extDel(id); } catch (e) {} S.extHere.delete(id);
+}
+
+/* ---------------- pedido de música ---------------- */
+const reqKey = name => "cp-pedido-" + slug(name);
+const wasRequested = name => !!ls.get(reqKey(name));
+async function requestSong(name) {
+  name = String(name || "").trim(); if (!name) return;
+  const text = "Pedido de música: " + name;
+  try {
+    if (S.isAdmin) throw new Error("admin");
+    await addDoc(collection(db, "support", S.user.uid, "msgs"), { from: "user", text, img: null, pedido: name, at: serverTimestamp() });
+    await setDoc(doc(db, "support", S.user.uid), { email: (S.user.email || "").toLowerCase(), lastAt: serverTimestamp(), lastFrom: "user", lastText: text.slice(0, 140), unreadAdmin: true, unreadUser: false }, { merge: true });
+    notifyJanaine(text, false);
+    ls.set(reqKey(name), String(Date.now()));
+    toast("Pedido enviado para a Janaine. Obrigada!");
+  } catch (e) {
+    // sem a conversa no app (ou sem internet): abre o WhatsApp com o pedido pronto
+    console.warn(e);
+    ls.set(reqKey(name), String(Date.now()));
+    window.open("https://wa.me/5541998771712?text=" + encodeURIComponent("Olá, Janaine! Sou assinante do Trio Playback e queria pedir uma música para o acervo: " + name), "_blank", "noopener");
+  }
+  render();
+}
 // partituras de um tom (aceita o formato antigo, com uma só)
 const sheetsOf = kd => kd ? (kd.sheets && kd.sheets.length ? kd.sheets : (kd.sheet ? [{ label: "Partitura", path: kd.sheet }] : [])) : [];
 const isPdf = path => /\.pdf$/i.test(path || "");
@@ -430,6 +496,9 @@ function viewCatalog() {
   });
   if (last) html += `</div>`;
   if (S.songs.length && !list.length) html += `<p class="muted">Nenhuma música encontrada${S.filter !== "all" ? " em " + FMT[S.filter] : ""}.</p>`;
+  if (S.songs.length && S.query.trim().length >= 3 && !S.isAdmin) html += `<div class="card" style="margin-top:14px;gap:8px"><b>Não achou a música que precisa?</b>
+    <p class="small muted" style="margin:0">Peça para a Janaine. Os pedidos ajudam a escolher as próximas músicas do acervo. Enquanto isso, você pode colocar um áudio seu na playlist.</p>
+    ${wasRequested(S.query) ? `<span class="pill ok">Pedido enviado</span>` : `<button class="btn sm" data-a="pedir" data-n="${esc(S.query.trim())}">Pedir “${esc(S.query.trim())}”</button>`}</div>`;
   return html;
 }
 
@@ -544,17 +613,25 @@ function viewPlaylists() {
 }
 function viewPlaylist() {
   const p = getPl(S.plId); if (!p) { S.view = "playlists"; return viewPlaylists(); }
-  const items = (p.items || []).filter(byId);
-  const missing = items.filter(id => !S.saved.has(id + "|" + keyOf(byId(id))));
+  const items = plItems(p);
+  const missing = items.filter(id => !isExt(id) && !S.saved.has(id + "|" + keyOf(byId(id))));
   return `<button class="link" data-a="nav" data-v="playlists">Voltar às playlists</button>
   <div class="stack" style="margin-top:12px">
     <div class="hrow spread"><h1 class="title">${esc(p.name)}</h1><button class="link" data-a="delpl">Apagar playlist</button></div>
     <button class="btn primary" data-a="present" ${items.length ? "" : "disabled"}>Iniciar modo apresentação</button>
     ${canOffline() && items.length ? (missing.length ? `<button class="btn" data-a="savepl" ${navigator.onLine ? "" : "disabled"}>Salvar a playlist no aparelho (${missing.length} ${missing.length === 1 ? "música" : "músicas"})</button>` : `<p class="note">Toda a playlist está salva no aparelho. Pode tocar sem internet.</p>`) : ""}
-    <div class="list">${items.map((id, i) => { const s = byId(id); const k = keyOf(s); return `<div class="row ${available(id) ? "" : "locked"}">
+    <div class="list">${items.map((id, i) => { const mv = `<button class="btn sm ghost" data-a="mv" data-i="${i}" data-d="-1" ${i === 0 ? "disabled" : ""}>Subir</button><button class="btn sm ghost" data-a="mv" data-i="${i}" data-d="1" ${i === items.length - 1 ? "disabled" : ""}>Descer</button><button class="btn sm ghost" data-a="rm" data-i="${i}">Tirar</button>`;
+      if (isExt(id)) { const n = extName(p, id), here = S.extHere.has(id); return `<div class="row ${here ? "" : "locked"}">
+      <span class="order">${i + 1}</span><span class="name">${esc(n)}<br><span class="small muted">Áudio seu  ·  ${here ? "só neste aparelho" : "não está neste aparelho"}</span>
+      <br>${wasRequested(n) ? `<span class="pill ok" style="margin-top:6px">Pedido enviado</span>` : `<button class="link small" data-a="pedir" data-n="${esc(n)}">Pedir esta música para o acervo</button>`}</span>
+      <span class="meta">${mv}</span></div>`; }
+      const s = byId(id); const k = keyOf(s); return `<div class="row ${available(id) ? "" : "locked"}">
       <span class="order">${i + 1}</span><span class="name">${esc(s.name)}<br><span class="small muted">${FMT[fmtOf(s)]}  ·  tom ${esc(k)}${S.saved.has(id + "|" + k) ? "  ·  offline" : ""}</span></span>
       <span class="meta"><button class="btn sm ghost" data-a="mv" data-i="${i}" data-d="-1" ${i === 0 ? "disabled" : ""}>Subir</button><button class="btn sm ghost" data-a="mv" data-i="${i}" data-d="1" ${i === items.length - 1 ? "disabled" : ""}>Descer</button><button class="btn sm ghost" data-a="rm" data-i="${i}">Tirar</button></span></div>`; }).join("")}</div>
     ${items.length ? "" : `<p class="muted">Playlist vazia. Abra uma música e escolha Adicionar a uma playlist.</p>`}
+    <div class="card" style="gap:8px"><b>Música que não está no acervo?</b>
+      <p class="small muted" style="margin:0">Coloque aqui um áudio seu (MP3, M4A ou WAV). Ele toca na ordem da playlist, no modo apresentação, e fica guardado só neste aparelho, funcionando sem internet. Não tem letra nem partitura.</p>
+      <label class="btn sm" style="cursor:pointer;align-self:flex-start">Adicionar um áudio meu<input type="file" id="extFile" accept="audio/*,.mp3,.m4a,.wav,.aac" hidden></label></div>
   </div>`;
 }
 async function savePlItems(p, items) { await updateDoc(doc(db, "users", S.user.uid, "playlists", p.id), { items, updatedAt: serverTimestamp() }); }
@@ -585,7 +662,7 @@ function viewAccount() {
 
 /* ---------------- boas-vindas e novidades ---------------- */
 const WELCOME_V = "1";            // mudar o número faz a tela aparecer de novo para todo mundo
-const NEWS = { id: "gravar-1", html: `<b>Novidade: grave o seu vídeo cantando com o playback.</b> Abra qualquer música e toque em Gravar. A função está em teste (Beta).` };
+const NEWS = { id: "externo-1", html: `<b>Novidade: música que não está no acervo agora pode entrar na sua playlist.</b> Abra a playlist e toque em Adicionar um áudio meu. Ele toca no modo apresentação, na ordem do seu show. E se quiser essa música no acervo, é só tocar em Pedir esta música.` };
 function welcomeHtml() {
   return `<div class="stack" style="max-width:620px;margin:0 auto">
     <h1 class="title">Boas-vindas ao Clube Playback</h1>
@@ -593,7 +670,7 @@ function welcomeHtml() {
     <div class="card" style="gap:12px">
       <p style="margin:0"><b>Músicas.</b> Cada música tem o vídeo com letra, a letra e a partitura. Escolha o seu tom uma vez e ele fica guardado.</p>
       <p style="margin:0"><b>Sem internet.</b> Salve as músicas no aparelho e use no show, mesmo sem sinal.</p>
-      <p style="margin:0"><b>Playlists.</b> Monte o repertório do seu evento na ordem que quiser.</p>
+      <p style="margin:0"><b>Playlists.</b> Monte o repertório do seu evento na ordem que quiser. Precisa de uma música que não está aqui? Coloque um áudio seu na playlist e peça a música para a Janaine.</p>
       <p style="margin:0"><b>Modo apresentação.</b> Toque a playlist inteira, passe de uma música para a outra e veja letra e partitura, com a tela travada para não mexer sem querer.</p>
       <p style="margin:0"><b>Gravar meu vídeo</b> <span class="pill brass">Beta</span><br>Grave você cantando com o playback e saia com o vídeo pronto para postar. Fica dentro de cada música.</p>
     </div>
@@ -925,9 +1002,11 @@ function closePres() { presOpen = false; releaseAwake(); const v = presIn.queryS
 let presMounted = null, presDocKey = null;
 function renderPres() {
   const p = getPl(S.plId); if (!p) return closePres();
-  const items = (p.items || []).filter(byId); if (!items.length) return closePres();
+  const items = plItems(p); if (!items.length) return closePres();
   presIdx = Math.min(presIdx, items.length - 1);
-  const s = byId(items[presIdx]); const k = keyOf(s); const kd = keyData(s, k);
+  const cur = items[presIdx], ext = isExt(cur);
+  const s = ext ? { id: cur, name: extName(p, cur), keys: [] } : byId(cur);
+  const k = ext ? "" : keyOf(s); const kd = ext ? null : keyData(s, k);
   const sheets = sheetsOf(kd); presSheet = Math.min(presSheet, Math.max(0, sheets.length - 1));
   const next = items.slice(presIdx + 1, presIdx + 4);
   const keepV = presIn.querySelector("#pv");
@@ -937,10 +1016,11 @@ function renderPres() {
     <div class="hrow spread"><span class="small muted">${esc(p.name)}  ·  música ${presIdx + 1} de ${items.length}</span>
       <span class="hrow">${L ? "" : `<button class="btn sm" data-a="closepres">Sair</button>`}<button class="btn sm ${L ? "" : "primary"}" data-a="plock" aria-label="${L ? "Destravar a tela" : "Travar a tela"}">${LOCK_SVG(!L)}${L ? "Destravar" : "Travar"}</button></span></div>
     ${L ? `<p class="small muted" style="margin:0">Tela travada: a música não para, não pula e não troca. Você pode olhar a letra e a partitura à vontade.</p>` : `<p class="small muted" style="margin:0">Dê o play e toque em Travar para proteger a música durante a apresentação.</p>`}
-    <div><div class="now">${esc(s.name)}</div><div class="hrow" style="margin-top:8px"><span class="keychip">${esc(k)}</span>${fmtPill(s)}${s.bpm ? `<span class="muted">BPM ${esc(s.bpm)}</span>` : ""}
+    <div><div class="now">${esc(s.name)}</div><div class="hrow" style="margin-top:8px">${ext ? `<span class="pill">Áudio seu</span>` : `<span class="keychip">${esc(k)}</span>${fmtPill(s)}`}${s.bpm ? `<span class="muted">BPM ${esc(s.bpm)}</span>` : ""}
       ${!L && s.keys.length > 1 ? `<button class="link" data-a="pkeys">${presKeys ? "Fechar" : "Trocar tom"}</button>` : ""}${presReady ? `<span class="pill ok">Pronta. Toque quando quiser.</span>` : ""}</div>
       ${!L && presKeys ? `<div class="hrow" style="margin-top:8px">${s.keys.map(x => `<button class="btn sm ${x.key === k ? "primary" : ""}" data-a="pkey" data-k="${esc(x.key)}">${esc(x.key)}</button>`).join("")}</div>` : ""}</div>
-    <div class="tabs" role="tablist">${[["video", "Vídeo"], ["letra", "Letra"], ["partitura", "Partitura"]].map(([v, l]) => `<button role="tab" aria-selected="${presView === v}" data-a="pview" data-v="${v}">${l}</button>`).join("")}</div>
+    ${ext ? `<p class="small muted" style="margin:0">Áudio que você colocou na playlist: sem letra e sem partitura.</p>` : ""}
+    <div class="tabs" role="tablist" ${ext ? "hidden" : ""}>${[["video", "Vídeo"], ["letra", "Letra"], ["partitura", "Partitura"]].map(([v, l]) => `<button role="tab" aria-selected="${presView === v}" data-a="pview" data-v="${v}">${l}</button>`).join("")}</div>
     <div id="pvslot"></div>
     ${presView === "partitura" && sheets.length > 1 ? `<div class="hrow">${sheets.map((x, i) => `<button class="btn sm ${i === presSheet ? "primary" : ""}" data-a="psheet" data-i="${i}">${esc(x.label || "Partitura " + (i + 1))}</button>`).join("")}</div>` : ""}
     <div id="pdocslot"></div>
@@ -949,18 +1029,21 @@ function renderPres() {
       <button class="btn sm ${presAuto ? "primary" : "ghost"}" data-a="pauto">${presAuto ? "Ao terminar: começa a próxima" : "Ao terminar: espera meu toque"}</button></div>`}
     <div><div class="small muted" style="margin-bottom:6px">${presReorder && !L ? "Toque em Subir ou Descer. A música atual não muda." : "A seguir"}</div>
       <div class="list">${presReorder && !L
-        ? items.map((x, i) => `<div class="row" ${i === presIdx ? 'style="border-color:var(--bronze)"' : ""}><span class="order">${i + 1}</span><span class="name">${esc(byId(x).name)}</span><span class="meta"><button class="btn sm ghost" data-a="pmv" data-i="${i}" data-d="-1" ${i === 0 ? "disabled" : ""}>Subir</button><button class="btn sm ghost" data-a="pmv" data-i="${i}" data-d="1" ${i === items.length - 1 ? "disabled" : ""}>Descer</button></span></div>`).join("")
-        : (next.length ? next.map((x, i) => `<${L ? "div" : "button"} class="row ${available(x) ? "" : "locked"}" ${L ? "" : `data-a="pjump" data-i="${presIdx + 1 + i}"`}><span class="order">${presIdx + 2 + i}</span><span class="name">${esc(byId(x).name)}</span><span class="pill brass">${esc(keyOf(byId(x)))}</span></${L ? "div" : "button"}>`).join("") : `<p class="muted">Esta é a última música.</p>`)}</div></div>`;
+        ? items.map((x, i) => `<div class="row" ${i === presIdx ? 'style="border-color:var(--bronze)"' : ""}><span class="order">${i + 1}</span><span class="name">${esc(itemName(p, x))}</span><span class="meta"><button class="btn sm ghost" data-a="pmv" data-i="${i}" data-d="-1" ${i === 0 ? "disabled" : ""}>Subir</button><button class="btn sm ghost" data-a="pmv" data-i="${i}" data-d="1" ${i === items.length - 1 ? "disabled" : ""}>Descer</button></span></div>`).join("")
+        : (next.length ? next.map((x, i) => `<${L ? "div" : "button"} class="row ${available(x) ? "" : "locked"}" ${L ? "" : `data-a="pjump" data-i="${presIdx + 1 + i}"`}><span class="order">${presIdx + 2 + i}</span><span class="name">${esc(itemName(p, x))}</span>${isExt(x) ? `<span class="pill">Áudio seu</span>` : `<span class="pill brass">${esc(keyOf(byId(x)))}</span>`}</${L ? "div" : "button"}>`).join("") : `<p class="muted">Esta é a última música.</p>`)}</div></div>`;
   const slot = $("pvslot");
-  const want = s.id + "|" + k;
+  const want = ext ? cur : s.id + "|" + k;
   if (keepV && presMounted === want) slot.replaceWith(keepV);
   else if (keepV && presAutoGo && keepV.querySelector("video")) { slot.replaceWith(keepV); presMounted = want; loadPresVideo(s, k, keepV, want, true); }
   else { const box = document.createElement("div"); box.id = "pv"; box.className = "vbox"; box.innerHTML = `<div class="empty">Carregando o vídeo...</div>`; slot.replaceWith(box); presMounted = want; loadPresVideo(s, k, box, want); }
-  $("pv").classList.toggle("mini", presView !== "video");
+  { const pv = $("pv"); pv.classList.toggle("mini", !ext && presView !== "video"); pv.classList.toggle("ext", ext);
+    let cap = pv.querySelector(".extcap");
+    if (ext) { if (!cap) { cap = document.createElement("div"); cap.className = "extcap"; pv.appendChild(cap); } cap.textContent = s.name; }
+    else if (cap) cap.remove(); }
   applyPresLock();
   // letra ou partitura, sem parar o vídeo
   const dslot = $("pdocslot");
-  if (presView === "video") { presDocKey = null; }
+  if (ext || presView === "video") { presDocKey = null; }
   else {
     const path = presView === "letra" ? s.letra : (sheets[presSheet] && sheets[presSheet].path);
     const oid = presView === "letra" ? s.id + "|letra" : want + "|sheet|" + presSheet;
@@ -980,7 +1063,7 @@ function renderPres() {
     }
   }
   const n = items[presIdx + 1]; // pré-carrega a próxima
-  if (n) { const ns = byId(n), nk = keyOf(ns), nkd = keyData(ns, nk); fileBlob(nkd.video, S.saved.has(n + "|" + nk) ? n + "|" + nk + "|video" : null).catch(() => {}); }
+  if (n && !isExt(n)) { const ns = byId(n), nk = keyOf(ns), nkd = keyData(ns, nk); fileBlob(nkd.video, S.saved.has(n + "|" + nk) ? n + "|" + nk + "|video" : null).catch(() => {}); }
 }
 // trava: sem play, pause, avanço ou volta no vídeo
 function applyPresLock() {
@@ -991,11 +1074,11 @@ function applyPresLock() {
   if (!presLocked && cover) cover.remove();
 }
 async function loadPresVideo(s, k, box, want, reuse) {
-  const kd = keyData(s, k); const offId = want;
+  const ext = isExt(want); const offId = want;
   try {
-    const b = await fileBlob(kd.video, S.saved.has(offId) ? offId + "|video" : null);
+    const b = ext ? await extGet(want) : await fileBlob(keyData(s, k).video, S.saved.has(offId) ? offId + "|video" : null);
     if (presMounted !== want) return;
-    if (!b) { presAutoGo = false; box.innerHTML = `<div class="empty">Esta música não pode tocar agora: sem internet e não salva no aparelho.</div>`; return; }
+    if (!b) { presAutoGo = false; box.innerHTML = `<div class="empty">${ext ? "Este áudio não está neste aparelho. Ele fica só no aparelho onde foi adicionado." : "Esta música não pode tocar agora: sem internet e não salva no aparelho."}</div>`; return; }
     if (reuse) {
       // mesmo player, para o iPhone deixar tocar sozinho
       const v = box.querySelector("video"); presAutoGo = false; delete v.dataset.fb;
@@ -1004,9 +1087,10 @@ async function loadPresVideo(s, k, box, want, reuse) {
       return;
     }
     box.innerHTML = `<video controls playsinline preload="auto" src="${urlOf(b, offId + "|video")}"></video><span class="wm">${esc(S.user.email)}</span>`;
+    if (ext) { const c = document.createElement("div"); c.className = "extcap"; c.textContent = s.name; box.appendChild(c); }
     const v = box.querySelector("video"); videoFallback(v, b); applyPresLock();
     v.addEventListener("play", () => { if (presReady) { presReady = false; const pl = presIn.querySelector(".pill.ok"); if (pl) pl.remove(); } });
-    v.addEventListener("ended", () => { const p = getPl(S.plId); const items = (p.items || []).filter(byId); if (presIdx < items.length - 1) { presIdx++; presSheet = 0; if (presAuto) { presAutoGo = true; presReady = false; } else presReady = true; renderPres(); } });
+    v.addEventListener("ended", () => { const p = getPl(S.plId); const items = plItems(p); if (presIdx < items.length - 1) { presIdx++; presSheet = 0; if (presAuto) { presAutoGo = true; presReady = false; } else presReady = true; renderPres(); } });
   } catch (e) { if (presMounted === want) box.innerHTML = `<div class="empty">Não consegui abrir o vídeo.</div>`; }
 }
 
@@ -1040,10 +1124,11 @@ document.addEventListener("click", async e => {
     else if (a === "save") { const s = byId(el.dataset.id); saveSong(s, keyOf(s)); }
     else if (a === "unsave") { const s = byId(el.dataset.id); await unsaveSong(s, keyOf(s)); toast("Removida do aparelho."); }
     else if (a === "openpl") { S.plId = el.dataset.pl; S.view = "playlist"; render(); window.scrollTo(0, 0); }
-    else if (a === "delpl") { await deleteDoc(doc(db, "users", S.user.uid, "playlists", S.plId)); S.view = "playlists"; render(); toast("Playlist apagada."); }
-    else if (a === "mv") { const p = getPl(S.plId); const it = (p.items || []).filter(byId); const i = +el.dataset.i, j = i + +el.dataset.d; [it[i], it[j]] = [it[j], it[i]]; await savePlItems(p, it); }
-    else if (a === "rm") { const p = getPl(S.plId); const it = (p.items || []).filter(byId); it.splice(+el.dataset.i, 1); await savePlItems(p, it); }
-    else if (a === "savepl") { const p = getPl(S.plId); for (const id of (p.items || []).filter(byId)) { const s = byId(id); await saveSong(s, keyOf(s)); } toast("Playlist salva no aparelho."); }
+    else if (a === "delpl") { const gone = plItems(getPl(S.plId) || {}).filter(isExt); await deleteDoc(doc(db, "users", S.user.uid, "playlists", S.plId)); S.playlists = S.playlists.filter(x => x.id !== S.plId); gone.forEach(forgetExt); S.view = "playlists"; render(); toast("Playlist apagada."); }
+    else if (a === "mv") { const p = getPl(S.plId); const it = plItems(p); const i = +el.dataset.i, j = i + +el.dataset.d; [it[i], it[j]] = [it[j], it[i]]; await savePlItems(p, it); }
+    else if (a === "rm") { const p = getPl(S.plId); const it = plItems(p); const [gone] = it.splice(+el.dataset.i, 1); p.items = it; await savePlItems(p, it); if (isExt(gone)) forgetExt(gone); }
+    else if (a === "pedir") requestSong(el.dataset.n);
+    else if (a === "savepl") { const p = getPl(S.plId); for (const id of plItems(p).filter(byId)) { const s = byId(id); await saveSong(s, keyOf(s)); } toast("Playlist salva no aparelho."); }
     else if (a === "record") {
       const s = byId(S.songId); const k = keyOf(s); const kd = keyData(s, k); const offId = s.id + "|" + k;
       const v = main.querySelector("#vbox video"); if (v) v.pause();
@@ -1069,8 +1154,8 @@ document.addEventListener("click", async e => {
     else if (a === "pview") { presView = el.dataset.v; renderPres(); }
     else if (a === "psheet") { presSheet = +el.dataset.i; renderPres(); }
     else if (a === "pkeys") { presKeys = !presKeys; renderPres(); }
-    else if (a === "pkey") { const p = getPl(S.plId); const s = byId((p.items || []).filter(byId)[presIdx]); S.profile.prefKeys = { ...(S.profile.prefKeys || {}), [s.id]: el.dataset.k }; presKeys = false; presSheet = 0; renderPres(); updateDoc(doc(db, "users", S.user.uid), { prefKeys: S.profile.prefKeys }).catch(() => {}); }
-    else if (a === "pmv") { const p = getPl(S.plId); const it = (p.items || []).filter(byId); const cur = it[presIdx]; const i = +el.dataset.i, j = i + +el.dataset.d; [it[i], it[j]] = [it[j], it[i]]; presIdx = it.indexOf(cur); p.items = it; renderPres(); await savePlItems(p, it); }
+    else if (a === "pkey") { const p = getPl(S.plId); const s = byId(plItems(p)[presIdx]); if (!s) return; S.profile.prefKeys = { ...(S.profile.prefKeys || {}), [s.id]: el.dataset.k }; presKeys = false; presSheet = 0; renderPres(); updateDoc(doc(db, "users", S.user.uid), { prefKeys: S.profile.prefKeys }).catch(() => {}); }
+    else if (a === "pmv") { const p = getPl(S.plId); const it = plItems(p); const cur = it[presIdx]; const i = +el.dataset.i, j = i + +el.dataset.d; [it[i], it[j]] = [it[j], it[i]]; presIdx = it.indexOf(cur); p.items = it; renderPres(); await savePlItems(p, it); }
     else if (a === "wipe") { await wipeOffline("Tudo apagado deste aparelho."); render(); }
     else if (a === "logout") { await wipeOffline(); await signOut(auth); }
     else if (a === "reset") { const em = $("em").value.trim(); if (!em) return toast("Digite seu e-mail primeiro."); await sendPasswordResetEmail(auth, em); toast("Enviamos um e-mail para criar uma nova senha."); }
@@ -1165,6 +1250,7 @@ document.addEventListener("submit", async e => {
   } catch (err) { console.warn(err); toast(AUTH_ERR[err.code] || "Algo deu errado: " + (err.code || err.message)); }
 });
 document.addEventListener("change", async e => {
+  if (e.target.id === "extFile") { const f = e.target.files[0]; e.target.value = ""; if (f) await addExtToPlaylist(f).catch(err => { console.warn(err); toast("Não consegui adicionar: " + (err.code || err.message)); }); return; }
   if (e.target.id === "supImg") { const f = e.target.files[0]; if (f) { if (f.size > 25 * 1048576) return toast("Imagem grande demais."); supFile = f; S.supDraft = ($("supText") || {}).value || S.supDraft; render(); } return; }
   const em = e.target.dataset && e.target.dataset.untilEm;
   if (!em || !S.isAdmin) return;

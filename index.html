@@ -82,6 +82,8 @@ input[type=date].field{display:block;width:100%;max-width:100%;min-width:0;box-s
 @keyframes nudge{0%,100%{transform:scale(1)}30%{transform:scale(1.12)}60%{transform:scale(.97)}}
 .nudge{animation:nudge .6s ease 2;border-color:var(--bronze)!important;color:var(--bronze)}
 @media (prefers-reduced-motion:reduce){.nudge{animation:none}}
+.vbox.ext video{aspect-ratio:16/9;object-fit:contain}
+.vbox .extcap{position:absolute;inset:0 0 48px 0;display:grid;place-items:center;text-align:center;padding:16px;font-size:20px;font-weight:600;color:var(--cream);pointer-events:none}
 .vbox .lockcover{position:absolute;inset:0;z-index:2;cursor:not-allowed}
 .vbox.mini{position:sticky;top:8px;z-index:3;width:48%;margin-left:auto;box-shadow:0 8px 24px #000c}
 .vbox.mini .wm{bottom:8px;font-size:9px}
