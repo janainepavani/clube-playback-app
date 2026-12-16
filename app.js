@@ -331,7 +331,7 @@ async function requestSong(name) {
   name = String(name || "").trim(); if (!name) return;
   const text = "Pedido de música: " + name;
   try {
-    if (S.isAdmin) throw new Error("admin");
+    if (S.isAdmin) { toast("Prévia: para as assinantes, o pedido chega em Painel > Mensagens."); return; }
     await addDoc(collection(db, "support", S.user.uid, "msgs"), { from: "user", text, img: null, pedido: name, at: serverTimestamp() });
     await setDoc(doc(db, "support", S.user.uid), { email: (S.user.email || "").toLowerCase(), lastAt: serverTimestamp(), lastFrom: "user", lastText: text.slice(0, 140), unreadAdmin: true, unreadUser: false }, { merge: true });
     notifyJanaine(text, false);
@@ -496,7 +496,7 @@ function viewCatalog() {
   });
   if (last) html += `</div>`;
   if (S.songs.length && !list.length) html += `<p class="muted">Nenhuma música encontrada${S.filter !== "all" ? " em " + FMT[S.filter] : ""}.</p>`;
-  if (S.songs.length && S.query.trim().length >= 3 && !S.isAdmin) html += `<div class="card" style="margin-top:14px;gap:8px"><b>Não achou a música que precisa?</b>
+  if (S.songs.length && S.query.trim().length >= 3) html += `<div class="card" style="margin-top:14px;gap:8px"><b>Não achou a música que precisa?</b>
     <p class="small muted" style="margin:0">Peça para a Janaine. Os pedidos ajudam a escolher as próximas músicas do acervo. Enquanto isso, você pode colocar um áudio seu na playlist.</p>
     ${wasRequested(S.query) ? `<span class="pill ok">Pedido enviado</span>` : `<button class="btn sm" data-a="pedir" data-n="${esc(S.query.trim())}">Pedir “${esc(S.query.trim())}”</button>`}</div>`;
   return html;
