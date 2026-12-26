@@ -12,8 +12,8 @@ const TRIO = [
   ["bx_ag", "Agendar baixista", "Agendar baixista", "bx", "Baixo"], ["bx_gr", "Gravado", "Baixo para gravar", "bx"], ["bx_ed", "Editado", "Baixo para editar", "bx"],
   ["final", "Piano final", "Piano final"], ["mix", "Mix e master", "Mix e master"], ["video", "Vídeo com letra", "Vídeo com letra"],
   ["sheet", "Sheet music", "Sheet music"], ["mel", "Partitura da melodia", "Partitura da melodia"],
-  ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["app", "Publicado no app", "Publicar no app"]];
-const PIANO = [["grav", "Gravação, mix e master", "Gravar (Piano)"], ["video", "Vídeo com letra", "Vídeo com letra"], ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["app", "Publicado no app", "Publicar no app"]];
+  ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["site", "Venda avulsa no site", "Venda avulsa no site"], ["app", "Publicado no app", "Publicar no app"]];
+const PIANO = [["grav", "Gravação, mix e master", "Gravar (Piano)"], ["video", "Vídeo com letra", "Vídeo com letra"], ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["site", "Venda avulsa no site", "Venda avulsa no site"], ["app", "Publicado no app", "Publicar no app"]];
 const REC = ["guia", "bat_ag", "bat_gr", "bat_ed", "bx_ag", "bx_gr", "bx_ed", "final", "mix", "grav"];
 const CHAIN = { bat: ["bat_ag", "bat_gr", "bat_ed"], bx: ["bx_ag", "bx_gr", "bx_ed"] };
 const stepsOf = fmt => fmt === "trio" ? TRIO : PIANO;
@@ -26,6 +26,11 @@ const START = {
 };
 const DONE = { "trio:sozinho": ["sheet"], "trio:tocando-em-frente": ["sheet"], "piano:acaso": ["letra"], "piano:wave": ["letra"], "piano:vilarejo": ["letra"] };
 
+// À venda avulsa em janainepavani.com/trioplayback e /pianoplayback, conferido em 26/12/2026
+const SITE_TRIO = `As rosas não falam|É preciso saber viver|Eu sei que vou te amar|Força estranha|Onde anda você|Palco|Romaria|Sangrando|Se eu quiser falar com Deus|Travessia|Você é linda|Wave`;
+const SITE_PIANO = `Acaso|Água de beber|A cruz e a espada|A felicidade|Amado|A noite do meu bem|Aos nossos filhos|A paz|Aquarela|A sua|Bandolins|Bem que se quis|Caminhos cruzados|Certas coisas|Céu de Santo Amaro|Cheiro de amor|Chega de saudade|Codinome beija-flor|Coleções|Como é grande o meu amor por você|Corcovado|Correnteza|Deixa|De janeiro a janeiro|Depois|Devolva-me|Dia branco|É com esse que eu vou|Emoções|Encontros e despedidas|Happy Xmas / Então é Natal|É preciso saber viver|Eu apenas queria que você soubesse|Eu te devoro|Evidências|Fico assim sem você|Foi assim|Fullgas|Gita|Gostava tanto de você|Hino Nacional Brasileiro|Insensatez|João e Maria|La belle de jour|Lambada de serpente|Lamento sertanejo|Lembra de mim|Mania de você|Mas que nada|Me deixas louca|Menino do Rio|Meu erro|Morena dos olhos d'água|Muito romântico|Nada será como antes|Nossa Senhora|O circo místico|Odeon|Olha|Oração ao tempo|O sol nascerá|Trenzinho caipira|Palco|Ponteio|Porto solidão|Pra você dar o nome|Por onde andei|Quem sabe isso quer dizer amor|Quem te viu, quem te vê|Retrato em branco e preto|Ronda|Samba de verão|Samba em prelúdio|Sampa|Sapato velho|Será|Se todos fossem iguais a você|Sinais de fogo|Sobre todas as coisas|Sozinho|Travessia|Trem bala|Trevo|Veludo cor marrom|Vilarejo|Vitoriosa`;
+let SITE = null; // montado ao abrir
+
 const nameKey = s => C.slug(s).replace(/(^|-)ii($|-)/g, "$12$2");
 // mesma música nas duas formações, mesmo com o nome um pouco diferente
 const pairKey = s => nameKey(s).replace(/-so-nice$/, "");
@@ -34,7 +39,7 @@ const fmtD = s => s ? s.slice(8, 10) + "/" + s.slice(5, 7) + "/" + s.slice(0, 4)
 const splitTons = s => String(s || "").split(/[\/,;\s]+/).map(t => t.trim()).filter(Boolean).map(t => t.charAt(0).toUpperCase() + t.slice(1));
 
 export function openProducao(ctx) {
-  C = ctx;
+  C = ctx; SITE = new Set([...SITE_TRIO.split("|").map(n => "trio:" + nameKey(n)), ...SITE_PIANO.split("|").map(n => "piano:" + nameKey(n))]);
   const S = Object.assign({ fmt: "all", sit: "all", step: "", q: "", open: [], y: 0 }, ctx.state || {});
   let DATA = null, EXTRA = [], err = "", adding = null;
   const root = el("div", "lote"); root.style.cssText = "position:fixed;inset:0;z-index:30;background:var(--ink);overflow:auto";
@@ -81,7 +86,8 @@ export function openProducao(ctx) {
         if (id === "sheet" && tom && r.hasSheet.some(x => sameKey(x, tom))) return { on: true, auto: true };
         if (id === "mel" && tom && r.hasMel.some(x => sameKey(x, tom))) return { on: true, auto: true };
         if (k in steps) return { on: !!steps[k] };
-        if (st && !appOk) return { on: st.on.includes(id) };
+        if (st && !appOk && id !== "site") return { on: st.on.includes(id) };
+        if (id === "site") return { on: SITE.has(r.key) };
         if (done0.includes(id)) return { on: true };
         return { on: publicada && (REC.includes(id) || id === "video" || (id === "nutror" && r.listed && !st)) };
       };
