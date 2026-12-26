@@ -8,8 +8,8 @@ const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls)
 // id, nome no check, nome no filtro
 const TRIO = [
   ["guia", "Piano guia", "Piano guia"],
-  ["bat_ag", "Agendada", "Bateria para agendar", "bat", "Bateria"], ["bat_gr", "Gravada", "Bateria para gravar", "bat"], ["bat_ed", "Editada", "Bateria para editar", "bat"],
-  ["bx_ag", "Agendado", "Baixo para agendar", "bx", "Baixo"], ["bx_gr", "Gravado", "Baixo para gravar", "bx"], ["bx_ed", "Editado", "Baixo para editar", "bx"],
+  ["bat_ag", "Agendar baterista", "Agendar baterista", "bat", "Bateria"], ["bat_gr", "Gravada", "Bateria para gravar", "bat"], ["bat_ed", "Editada", "Bateria para editar", "bat"],
+  ["bx_ag", "Agendar baixista", "Agendar baixista", "bx", "Baixo"], ["bx_gr", "Gravado", "Baixo para gravar", "bx"], ["bx_ed", "Editado", "Baixo para editar", "bx"],
   ["final", "Piano final", "Piano final"], ["mix", "Mix e master", "Mix e master"], ["video", "Vídeo com letra", "Vídeo com letra"],
   ["sheet", "Sheet music", "Sheet music"], ["mel", "Partitura da melodia", "Partitura da melodia"],
   ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["app", "Publicado no app", "Publicar no app"]];
