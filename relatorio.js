@@ -41,7 +41,7 @@ function parseWrong(name) {
   return { base: toks.join(" ").trim(), g, fmt, bpm };
 }
 const acervoAll = () => [...listTrio().map(a => ({ name: a[0], fmt: "trio" })), ...listPiano().map(a => ({ name: a[0], fmt: "piano" }))];
-const sameKey = (a, b) => { const x = /^([FIM])-(.+)$/.exec(a) || [0, "", a], y = /^([FIM])-(.+)$/.exec(b) || [0, "", b]; return x[2].toLowerCase() === y[2].toLowerCase() && (!x[1] || !y[1] || x[1] === y[1]); };
+export const sameKey = (a, b) => { const x = /^([FIM])-(.+)$/.exec(a) || [0, "", a], y = /^([FIM])-(.+)$/.exec(b) || [0, "", b]; return x[2].toLowerCase() === y[2].toLowerCase() && (!x[1] || !y[1] || x[1] === y[1]); };
 // sugestão automática: qual música do acervo é esta
 function suggest(s) {
   const p = parseWrong(s.name); const fmt = p.fmt || (s.formacao === "piano" ? "piano" : "trio");
@@ -53,6 +53,8 @@ function suggest(s) {
 }
 
 let LOCAL = {};
+// usado pela tela Produção: a lista inteira do acervo com o que já está no app
+export function acervoRows(ctx, extras) { C = ctx; LOCAL = {}; EXTRA = extras || []; return build(); }
 function build() {
   const songs = C.getSongs().filter(x => LOCAL[x.id] !== null).map(x => LOCAL[x.id] || x).concat(Object.values(LOCAL).filter(x => x && !C.getSongs().some(y => y.id === x.id))); const used = new Set(); const rows = [];
   for (const [fmt, list] of [["trio", listTrio()], ["piano", listPiano()]]) {
@@ -68,15 +70,17 @@ function build() {
   return rows;
 }
 function row(fmt, name, tons, bpmAcervo, s, soApp) {
-  const r = { fmt, name: s ? s.name : name, id: s ? s.id : null, inApp: !!s, soApp: !!soApp, tons, bpm: s && s.bpm ? String(s.bpm) : "", bpmSug: bpmAcervo || "", falta: [] };
+  const r = { fmt, base: name, vKeys: [], hasSheet: [], hasMel: [], name: s ? s.name : name, id: s ? s.id : null, inApp: !!s, soApp: !!soApp, tons, bpm: s && s.bpm ? String(s.bpm) : "", bpmSug: bpmAcervo || "", falta: [] };
   if (!s) { r.falta.push("não está no app"); r.appKeys = []; r.letra = false; r.semPart = []; r.foraTons = tons; return r; }
   const keys = s.keys || [];
   r.appKeys = keys.map(k => k.key);
   const vk = keys.filter(k => k.video).map(k => k.key);
+  r.vKeys = vk;
   r.foraTons = tons.filter(t => !vk.some(k => sameKey(k, t)));
   r.letra = !!s.letra;
   // Trio: cada tom precisa de 2 partituras: a da melodia (nome com "melodia") e a sheet music (as outras)
   const isMel = sh => /melod/i.test(C.norm(sh.label || ""));
+  r.hasSheet = keys.filter(k => C.sheetsOf(k).some(x => !isMel(x))).map(k => k.key); r.hasMel = keys.filter(k => C.sheetsOf(k).some(isMel)).map(k => k.key);
   r.semPart = [];
   if (fmt === "trio") for (const k of keys) {
     const sh = C.sheetsOf(k); const miss = [];

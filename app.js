@@ -822,8 +822,9 @@ async function sendSupport() {
 /* ---------------- Painel da Janaine ---------------- */
 let adminForm = null; // música sendo editada
 // Relatório do acervo: abre por cima do Painel; "Abrir" leva para a ficha da música e, ao salvar ou voltar, o relatório reabre no mesmo filtro
-let relFrom = false, relState = null;
+let relFrom = false, relState = null, relProd = false;
 async function openRel() {
+  relProd = false;
   const mod = await import("./relatorio.js");
   mod.openRelatorio({
     getSongs: () => S.songs, toast, esc, norm, slug, sheetsOf, state: relState,
@@ -836,7 +837,20 @@ async function openRel() {
     newSong: (name, fmt, tons, bpm, st) => { relState = st; relFrom = true; adminForm = { name, formacao: fmt, bpm: bpm || "", letra: null, keys: (tons.length ? tons : ["", ""]).map(k => ({ key: k, video: null, sheets: [] })) }; render(); window.scrollTo(0, 0); }
   });
 }
-function backToRel() { if (!relFrom) return; relFrom = false; openRel().catch(e => console.warn(e)); }
+// Produção: checks de cada música (só da Janaine). Guardado em private/producao, que só ela lê
+async function openProd(state) {
+  const mod = await import("./producao.js");
+  const go = (st, form) => { relState = st; relFrom = relProd = true; adminForm = form; render(); window.scrollTo(0, 0); };
+  mod.openProducao({
+    getSongs: () => S.songs, toast, esc, norm, slug, sheetsOf, state,
+    getExtras: async () => { const d = await getDoc(doc(db, "config", "acervo")); return d.exists() ? (d.data().extra || []) : []; },
+    getProd: async () => { const d = await getDoc(doc(db, "private", "producao")); return d.exists() ? d.data() : null; },
+    saveProd: (key, patch) => setDoc(doc(db, "private", "producao"), { songs: { [key]: patch }, updatedAt: serverTimestamp() }, { merge: true }),
+    openSong: (id, st) => { const s = byId(id); if (s) go(st, JSON.parse(JSON.stringify({ id: s.id, name: s.name, formacao: fmtOf(s), bpm: s.bpm, letra: s.letra, keys: s.keys }))); },
+    newSong: (name, fmt, tons, bpm, st) => go(st, { name, formacao: fmt, bpm: bpm || "", letra: null, keys: (tons.length ? tons : ["", ""]).map(k => ({ key: k, video: null, sheets: [] })) })
+  });
+}
+function backToRel() { if (!relFrom) return; relFrom = false; if (relProd) { relProd = false; openProd(relState).catch(e => console.warn(e)); return; } openRel().catch(e => console.warn(e)); }
 let adminLoading = false;
 async function loadAdmin() {
   const [pend, act, allowed, cfg, mail] = await Promise.all([
@@ -868,6 +882,7 @@ function viewAdmin() {
   <div class="stack admin" style="margin-top:12px">
     <div class="hrow spread"><h1 class="title">Painel da Janaine</h1><button class="btn sm" data-a="adminreload">Atualizar</button></div>
     ${A.hasKey ? "" : `<div class="card"><b>Ative o modo offline</b><p class="small muted" style="margin:0">Cria a chave que embaralha os vídeos salvos nos aparelhos. Faça isso uma vez só.</p><button class="btn primary" data-a="mkkey">Ativar modo offline</button></div>`}
+    <div class="card"><b>Produção</b><p class="small muted" style="margin:0">Todas as músicas do Piano e do Trio, com o que já foi feito e o que falta em cada uma. Só você vê.</p><button class="btn primary" data-a="producao">Abrir a Produção</button></div>
     <div class="card"><div class="hrow spread"><b>Mensagens</b><span class="pill ${S.sup.unreadAdmin ? "warn" : ""}">${S.sup.unreadAdmin ? S.sup.unreadAdmin + (S.sup.unreadAdmin === 1 ? " nova" : " novas") : S.sup.threads.length}</span></div>
       ${S.sup.ready ? `<div class="hrow" style="flex-wrap:wrap;gap:6px">
         <select class="field" id="newThread" style="flex:1;min-width:200px" aria-label="Escrever para"><option value="">Escrever para uma assinante...</option>${((A && A.active) || []).filter(u => u.uid !== S.user.uid).map(u => `<option value="${u.uid}">${esc(u.email)}</option>`).join("")}</select>
@@ -1172,6 +1187,11 @@ document.addEventListener("click", async e => {
     else if (a === "revoke") { const em = el.dataset.em; await deleteDoc(doc(db, "allowed", em)).catch(() => {}); await updateDoc(doc(db, "users", el.dataset.uid), { status: "blocked" }); toast("Acesso retirado de " + em + ". O conteúdo salvo some na próxima conexão dela."); S.adminData = null; render(); }
     else if (a === "addemails") { const list = [...new Set(($("emails").value.match(/[^\s,;<>]+@[^\s,;<>]+\.[^\s,;<>]+/g) || []).map(x => x.toLowerCase()))]; if (!list.length) return toast("Nenhum e-mail encontrado no texto."); const uv = $("untilNew").value; const until = uv ? new Date(uv + "T23:59:59-03:00") : null; for (const em of list) await setDoc(doc(db, "allowed", em), { addedAt: serverTimestamp(), until }); toast(list.length + (list.length === 1 ? " e-mail adicionado" : " e-mails adicionados") + (until ? ", com acesso até " + fmtDate(+until) + "." : ", sem prazo.")); S.adminData = null; render(); }
     else if (a === "rmallowed") { await deleteDoc(doc(db, "allowed", el.dataset.em)); S.adminData = null; render(); }
+    else if (a === "producao") {
+      el.disabled = true;
+      try { await openProd(); } catch (err) { console.warn(err); toast("Não consegui abrir a Produção."); }
+      finally { el.disabled = false; }
+    }
     else if (a === "relatorio") {
       el.disabled = true;
       try { relState = null; await openRel(); } catch (err) { console.warn(err); toast("Não consegui abrir o relatório."); }
