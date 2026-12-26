@@ -58,7 +58,7 @@ export function openProducao(ctx) {
     .pd-st b{display:block;font-size:22px;line-height:1.1}.pd-st span{font-size:13px;color:var(--muted)}
     .pd-st[aria-pressed=true]{background:var(--wine);border-color:var(--bronze)}.pd-st[aria-pressed=true] span{color:var(--cream)}`), box);
   document.body.appendChild(root); document.body.style.overflow = "hidden";
-  const close = () => { root.remove(); document.body.style.overflow = ""; };
+  const close = () => { if (mailT) mandaResumo(); root.remove(); document.body.style.overflow = ""; };
   const keep = () => ({ fmt: S.fmt, sit: S.sit, step: S.step, q: S.q, open: S.open, y: root.scrollTop });
 
   function songs() {
@@ -181,7 +181,8 @@ export function openProducao(ctx) {
         <div><p class="small muted" style="margin:0 0 6px">O que falta. Toque para ver só essas músicas.</p>
         <div class="pd-steps">${defs.map(s => [s, L.filter(o => inSit(o, S.sit) && needs(o, s[0])).length]).filter(([s, n]) => n || S.step === s[0]).map(([s, n]) => `<button class="pd-st" data-step="${s[0]}" aria-pressed="${S.step === s[0]}"><b>${n}</b><span>${s[2]}</span></button>`).join("")}</div></div>
         ${adding ? "" : `<button class="btn" data-p="add" data-n="">Incluir música nova</button>`}</div>
-      ${addHtml()}<div class="list" id="plist">${listHtml(all)}</div>`;
+      ${addHtml()}<div class="list" id="plist">${listHtml(all)}</div>
+      ${mailOn === false ? `<p class="small muted">E-mail de segunda-feira: ainda não está ligado. Falta colar o endereço do script e a chave no Painel, em E-mail de aviso ao liberar.</p>` : mailOn ? `<p class="small muted">E-mail de segunda-feira: o resumo desta lista foi enviado ao script agora.</p>` : ""}`;
     root.scrollTop = y;
   }
 
@@ -190,6 +191,7 @@ export function openProducao(ctx) {
     const cur = DATA.songs[key] || {}; const before = JSON.parse(JSON.stringify(cur));
     const nx = { ...cur, ...patch }; for (const k of ["steps", "datas"]) if (patch[k]) nx[k] = { ...(cur[k] || {}), ...patch[k] };
     DATA.songs[key] = nx; render();
+    clearTimeout(mailT); mailT = setTimeout(mandaResumo, 8000);
     C.saveProd(key, patch).catch(e => {
       console.warn(e); DATA.songs[key] = before; if (!root.isConnected) { C.toast("Não salvou a última mudança da Produção."); return; }
       render(); C.toast("Não salvou: " + (e.code === "permission-denied" ? "o Firebase não deixou." : (e.message || e.code)) + " Desfiz a marcação.");
@@ -197,6 +199,18 @@ export function openProducao(ctx) {
   }
   // músicas em andamento: na primeira mudança, guarda junto o ponto de partida
   const base = o => o.conferir ? { steps: Object.fromEntries(o.checks.filter(c => !c.auto).map(c => [c.tom ? c.id + ":" + c.tom : c.id, c.on])), datas: o.datas } : {};
+  // resumo para o e-mail de segunda: o script do Google guarda o último e envia
+  let mailT = 0, mailOn = null;
+  function resumo() {
+    const all = songs(), nome = o => o.name + " (" + F(o.fmt) + ")", agenda = [];
+    for (const o of all) for (const g of ["bat", "bx"]) if (o.fmt === "trio" && o.datas[g] && o.val(g + "_ag").on && !o.val(g + "_gr").on) agenda.push({ m: o.name, i: g === "bat" ? "bateria" : "baixo", d: o.datas[g] });
+    const ord = ["grav", ...TRIO.map(s => s[0])], defs = [...TRIO, PIANO[0]].sort((a, b) => ord.indexOf(a[0]) - ord.indexOf(b[0]));
+    const etapas = defs.map(s => { const L = all.filter(o => needs(o, s[0])); return { e: s[2], n: L.length, m: L.length <= 12 ? L.map(nome) : [] }; }).filter(x => x.n);
+    const falta = o => o.checks.filter(c => REC.includes(c.id) && !c.on).length;
+    const perto = all.filter(o => !o.gravada).sort((a, b) => falta(a) - falta(b)).slice(0, 8).map(o => ({ m: nome(o), p: o.next }));
+    return { em: today(), agenda: agenda.sort((a, b) => a.d < b.d ? -1 : 1).slice(0, 30), etapas, perto };
+  }
+  function mandaResumo() { clearTimeout(mailT); mailT = 0; if (DATA) return C.sendResumo(resumo()).catch(e => { console.warn(e); return null; }); }
   const find = key => songs().find(o => o.key === key);
 
   async function load() {
@@ -207,6 +221,7 @@ export function openProducao(ctx) {
     } catch (e) { console.warn(e); err = e.code === "permission-denied" ? "O Firebase não deixou abrir esta lista. Confira se as regras do Firestore estão atualizadas." : "Não consegui abrir a lista. Confira a internet."; }
     if (!root.isConnected) return;
     render(); if (S.y) root.scrollTop = S.y;
+    if (DATA) { mailOn = await mandaResumo(); if (root.isConnected && !box.contains(document.activeElement)) render(); }
   }
 
   root.addEventListener("click", e => {

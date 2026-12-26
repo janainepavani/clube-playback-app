@@ -846,6 +846,11 @@ async function openProd(state) {
     getExtras: async () => { const d = await getDoc(doc(db, "config", "acervo")); return d.exists() ? (d.data().extra || []) : []; },
     getProd: async () => { const d = await getDoc(doc(db, "private", "producao")); return d.exists() ? d.data() : null; },
     saveProd: (key, patch) => setDoc(doc(db, "private", "producao"), { songs: { [key]: patch }, updatedAt: serverTimestamp() }, { merge: true }),
+    // false = script ainda não configurado; true = enviado (o Google não devolve confirmação para o app)
+    sendResumo: async resumo => {
+      const m = (await getDoc(doc(db, "private", "mail"))).data(); if (!m || !m.url || !m.k) return false;
+      await fetch(m.url, { method: "POST", mode: "no-cors", headers: { "Content-Type": "text/plain" }, body: JSON.stringify({ k: m.k, tipo: "producao", resumo }) }); return true;
+    },
     openSong: (id, st) => { const s = byId(id); if (s) go(st, JSON.parse(JSON.stringify({ id: s.id, name: s.name, formacao: fmtOf(s), bpm: s.bpm, letra: s.letra, keys: s.keys }))); },
     newSong: (name, fmt, tons, bpm, st) => go(st, { name, formacao: fmt, bpm: bpm || "", letra: null, keys: (tons.length ? tons : ["", ""]).map(k => ({ key: k, video: null, sheets: [] })) })
   });
