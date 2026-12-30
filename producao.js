@@ -106,9 +106,11 @@ export function openProducao(ctx) {
       return o;
     }).sort((a, b) => C.norm(a.name).localeCompare(C.norm(b.name)) || (a.fmt < b.fmt ? 1 : -1));
   }
-  // falta esta etapa? "Para gravar" só conta depois de agendada; "para editar", só depois de gravada
+  // falta esta etapa? "Para gravar" só conta depois de agendada; "para editar", só depois de gravada;
+  // "Mix e master" (Trio) só depois da bateria e do baixo prontos (gravados e editados)
   function needs(o, id) {
     const cs = o.checks.filter(c => c.id === id); if (!cs.length || cs.every(c => c.on)) return false;
+    if (id === "mix" && o.fmt === "trio") return o.val("bat_ed").on && o.val("bx_ed").on;
     const m = /^(bat|bx)_(gr|ed)$/.exec(id); if (!m) return true;
     return o.val(m[1] + (m[2] === "gr" ? "_ag" : "_gr")).on;
   }
