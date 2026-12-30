@@ -805,7 +805,29 @@ async function sendBroadcast() {
       sendWelcome(u.email, { tipo: "resposta" }); ok++;
     } catch (e) { console.warn(e); }
   }
-  S.bcSending = false; S.bcOpen = false; render(); toast("Aviso enviado para " + ok + " de " + list.length + " assinantes.");
+  if (ok && S.bcNew && S.bcNew.length) {
+    // guarda quais músicas já foram avisadas, para o próximo aviso trazer só as que chegaram depois
+    try { const d = await getDoc(doc(db, "private", "novas")); const old = d.exists() ? (d.data().ids || []) : [];
+      await setDoc(doc(db, "private", "novas"), { ids: [...new Set([...old, ...S.bcNew])], at: serverTimestamp() }); } catch (e) { console.warn(e); }
+  }
+  S.bcSending = false; S.bcOpen = false; S.bcNew = null; S.bcDraft = ""; render(); toast("Aviso enviado para " + ok + " de " + list.length + " assinantes.");
+}
+// Aviso das músicas novas: pega as que ainda não foram avisadas (na primeira vez, as cadastradas ou mexidas nos últimos 30 dias)
+async function prepNewSongsNotice() {
+  const d = await getDoc(doc(db, "private", "novas"));
+  const L = d.exists() ? S.songs.filter(x => !(d.data().ids || []).includes(x.id)) : S.songs.filter(x => tsMs(x.updatedAt) > Date.now() - 30 * DAY);
+  if (!L.length) { S.bcOpen = false; render(); return toast("Nenhuma música nova desde o último aviso."); }
+  const names = f => L.filter(x => fmtOf(x) === f).map(x => x.name);
+  const t = names("trio"), pn = names("piano");
+  S.bcNew = L.map(x => x.id); S.bcOpen = true;
+  S.bcDraft = (L.length === 1 ? "Chegou música nova no app do Clube Playback." : "Chegaram " + L.length + " músicas novas no app do Clube Playback.") + "\n\n"
+    + (t.length ? "Trio: " + t.join(", ") + "\n" : "") + (pn.length ? "Piano: " + pn.join(", ") + "\n" : "")
+    + "\nAbra o app para conferir. Elas aparecem no topo do catálogo.";
+  render();
+}
+async function markAllNoticed() {
+  await setDoc(doc(db, "private", "novas"), { ids: S.songs.map(x => x.id), at: serverTimestamp() });
+  S.bcOpen = false; S.bcNew = null; S.bcDraft = ""; render(); toast("Pronto. O próximo aviso traz só as músicas cadastradas daqui para frente.");
 }
 async function sendSupport() {
   if (supSending) return;
@@ -910,10 +932,13 @@ function viewAdmin() {
       ${S.sup.ready ? `<div class="hrow" style="flex-wrap:wrap;gap:6px">
         <select class="field" id="newThread" style="flex:1;min-width:200px" aria-label="Escrever para"><option value="">Escrever para uma assinante...</option>${((A && A.active) || []).filter(u => u.uid !== S.user.uid).map(u => `<option value="${u.uid}">${esc(u.email)}</option>`).join("")}</select>
         <button class="btn sm" data-a="newthread">Abrir conversa</button>
-        <button class="btn sm ${S.bcOpen ? "primary" : ""}" data-a="bctoggle">Aviso para todas</button></div>
-      ${S.bcOpen ? `<div class="stack" style="gap:8px"><textarea class="field" id="bcText" rows="4" placeholder="Ex.: Chegaram 5 músicas novas no app!"></textarea>
+        <button class="btn sm ${S.bcOpen && !S.bcNew ? "primary" : ""}" data-a="bctoggle">Aviso para todas</button>
+        <button class="btn sm ${S.bcNew ? "primary" : ""}" data-a="bcnovas">Avisar sobre as músicas novas</button></div>
+      ${S.bcOpen ? `<div class="stack" style="gap:8px">${S.bcNew ? `<p class="small" style="margin:0"><b>${S.bcNew.length} ${S.bcNew.length === 1 ? "música ainda não avisada" : "músicas ainda não avisadas"}.</b> Confira e mude o texto se quiser.</p>` : ""}
+        <textarea class="field" id="bcText" rows="${S.bcNew ? 7 : 4}" placeholder="Ex.: Chegaram 5 músicas novas no app!">${esc(S.bcDraft || "")}</textarea>
         <p class="small muted" style="margin:0">Vai como mensagem no "Fale com a Janaine" de cada assinante ativa (${((A && A.active) || []).filter(u => u.uid !== S.user.uid).length}), com aviso por e-mail. Se alguém responder, a resposta chega aqui.</p>
-        <button class="btn primary" data-a="bcsend" ${S.bcSending ? "disabled" : ""}>${S.bcSending ? "Enviando..." : "Enviar aviso"}</button></div>` : ""}` : ""}
+        <button class="btn primary" data-a="bcsend" ${S.bcSending ? "disabled" : ""}>${S.bcSending ? "Enviando..." : "Enviar aviso"}</button>
+        ${S.bcNew ? `<button class="link small" data-a="bcnoticed" style="align-self:flex-start">Não avisar agora, só marcar todas como já avisadas</button>` : ""}</div>` : ""}` : ""}
       ${!S.sup.ready ? `<p class="small muted" style="margin:0">Ainda desligado. Cole as regras novas do Firestore e do Storage no console do Firebase. Depois disso, o quadro Fale com a Janaine aparece para as assinantes sozinho.</p>` : S.sup.threads.length ? `<div class="list">${S.sup.threads.map(t => `<button class="row" data-a="openthread" data-uid="${t.uid}" ${t.unreadAdmin ? 'style="border-color:var(--warn)"' : ""}><span class="name">${esc(t.email)}<br><span class="small muted" style="font-weight:500">${t.lastFrom === "admin" ? "Você: " : ""}${esc(t.lastText || "")}</span></span><span class="meta">${t.unreadAdmin ? `<span class="pill warn">nova</span>` : ""}<span class="small muted">${t.lastAt ? fmtWhen(tsMs(t.lastAt)) : ""}</span></span></button>`).join("")}</div>` : `<p class="small muted" style="margin:0">Nenhuma mensagem ainda.</p>`}
     </div>
     <div class="card"><div class="hrow spread"><b>Pedidos de acesso</b><span class="pill ${A.pending.length ? "warn" : ""}">${A.pending.length}</span></div>
@@ -1149,7 +1174,9 @@ document.addEventListener("click", async e => {
     else if (a === "tab") { S.tab = el.dataset.t; render(); }
     else if (a === "showkeys") { S.showKeys = !S.showKeys; render(); }
     else if (a === "newthread") { const uid = $("newThread") && $("newThread").value; if (!uid) return toast("Escolha a assinante."); S.thread = uid; S.view = "admthread"; S.supDraft = ""; supFile = null; render(); window.scrollTo(0, 0); }
-    else if (a === "bctoggle") { S.bcOpen = !S.bcOpen; render(); }
+    else if (a === "bctoggle") { const was = S.bcOpen && !S.bcNew; S.bcNew = null; S.bcDraft = ""; S.bcOpen = !was; render(); }
+    else if (a === "bcnovas") { if (S.bcNew) { S.bcNew = null; S.bcDraft = ""; S.bcOpen = false; render(); } else await prepNewSongsNotice(); }
+    else if (a === "bcnoticed") { if (confirm("Marcar todas as músicas como já avisadas, sem mandar nada?")) await markAllNoticed(); }
     else if (a === "bcsend") sendBroadcast();
     else if (a === "setvoz") { const v = el.dataset.v; S.profile.prefKeys = { ...(S.profile.prefKeys || {}), _voz: v }; mountedKey = null; render(); updateDoc(doc(db, "users", S.user.uid), { prefKeys: S.profile.prefKeys }).catch(() => {}); toast("As músicas do Piano vão abrir na tonalidade " + VOZ_NOME[v].toLowerCase() + "."); }
     else if (a === "vozdepois") { try { localStorage.setItem("cp-voz-depois", "1"); } catch (e) {} render(); }
@@ -1304,6 +1331,7 @@ document.addEventListener("change", async e => {
 });
 document.addEventListener("input", e => {
   if (e.target.id === "supText") { S.supDraft = e.target.value; return; }
+  if (e.target.id === "bcText") { S.bcDraft = e.target.value; return; }
   if (e.target.id === "q") { S.query = e.target.value; const pos = e.target.selectionStart; render(); const q = $("q"); if (q) { q.focus(); try { q.setSelectionRange(pos, pos); } catch (_) {} } }
 });
 
