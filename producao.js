@@ -16,6 +16,8 @@ const TRIO = [
 const PIANO = [["grav", "Gravação, mix e master", "Gravar (Piano)"], ["video", "Vídeo com letra", "Vídeo com letra"], ["letra", "Folha de letra", "Folha de letra"], ["nutror", "Publicado no Nutror", "Publicar no Nutror"], ["site", "Venda avulsa no site", "Venda avulsa no site"], ["app", "Publicado no app", "Publicar no app"]];
 const REC = ["guia", "bat_ag", "bat_gr", "bat_ed", "bx_ag", "bx_gr", "bx_ed", "final", "mix", "grav"];
 const CHAIN = { bat: ["bat_ag", "bat_gr", "bat_ed"], bx: ["bx_ag", "bx_gr", "bx_ed"] };
+// edição da bateria e do baixo: fica só na ficha da música, sem quadro no topo nem no resumo do e-mail
+const NOBOX = ["bat_ed", "bx_ed"];
 const stepsOf = fmt => fmt === "trio" ? TRIO : PIANO;
 
 // O que se sabia no fim de setembro das músicas em andamento, e folhas/partituras já feitas
@@ -41,6 +43,7 @@ const splitTons = s => String(s || "").split(/[\/,;\s]+/).map(t => t.trim()).fil
 export function openProducao(ctx) {
   C = ctx; SITE = new Set([...SITE_TRIO.split("|").map(n => "trio:" + nameKey(n)), ...SITE_PIANO.split("|").map(n => "piano:" + nameKey(n))]);
   const S = Object.assign({ fmt: "all", sit: "all", step: "", q: "", open: [], y: 0 }, ctx.state || {});
+  if (NOBOX.includes(S.step)) S.step = "";
   let DATA = null, EXTRA = [], err = "", adding = null;
   const root = el("div", "lote"); root.style.cssText = "position:fixed;inset:0;z-index:30;background:var(--ink);overflow:auto";
   const box = el("div", "stack"); box.style.cssText = "max-width:760px;margin:0 auto;padding:calc(18px + env(safe-area-inset-top)) 18px calc(60px + env(safe-area-inset-bottom))";
@@ -107,10 +110,10 @@ export function openProducao(ctx) {
     }).sort((a, b) => C.norm(a.name).localeCompare(C.norm(b.name)) || (a.fmt < b.fmt ? 1 : -1));
   }
   // falta esta etapa? "Para gravar" só conta depois de agendada; "para editar", só depois de gravada;
-  // "Mix e master" (Trio) só depois da bateria e do baixo prontos (gravados e editados)
+  // "Mix e master" (Trio) só depois da bateria e do baixo gravados
   function needs(o, id) {
     const cs = o.checks.filter(c => c.id === id); if (!cs.length || cs.every(c => c.on)) return false;
-    if (id === "mix" && o.fmt === "trio") return o.val("bat_ed").on && o.val("bx_ed").on;
+    if (id === "mix" && o.fmt === "trio") return o.val("bat_gr").on && o.val("bx_gr").on;
     const m = /^(bat|bx)_(gr|ed)$/.exec(id); if (!m) return true;
     return o.val(m[1] + (m[2] === "gr" ? "_ag" : "_gr")).on;
   }
@@ -171,7 +174,7 @@ export function openProducao(ctx) {
     if (err) { box.innerHTML = head + `<div class="card" style="border-color:var(--bad)"><b>${C.esc(err)}</b><button class="btn" data-p="retry">Tentar de novo</button></div>`; return; }
     if (!DATA) { box.innerHTML = head + `<p class="muted">Abrindo a lista...</p>`; return; }
     const all = songs(); const L = all.filter(o => S.fmt === "all" || o.fmt === S.fmt);
-    const defs = [...(S.fmt !== "piano" ? TRIO : []), ...(S.fmt !== "trio" ? PIANO : [])].filter((s, i, a) => a.findIndex(x => x[0] === s[0]) === i);
+    const defs = [...(S.fmt !== "piano" ? TRIO : []), ...(S.fmt !== "trio" ? PIANO : [])].filter((s, i, a) => a.findIndex(x => x[0] === s[0]) === i && !NOBOX.includes(s[0]));
     const ord = ["grav", ...TRIO.map(s => s[0])]; defs.sort((a, b) => ord.indexOf(a[0]) - ord.indexOf(b[0]));
     const tab = (v, l) => `<button type="button" role="radio" aria-selected="${S.fmt === v}" data-fmt="${v}">${l}</button>`;
     const sits = [["all", "Tudo"], ["prod", "Gravação não terminada"], ["late", "Data passou"], ["ok", "Completas"]];
@@ -206,7 +209,7 @@ export function openProducao(ctx) {
   function resumo() {
     const all = songs(), nome = o => o.name + " (" + F(o.fmt) + ")", agenda = [];
     for (const o of all) for (const g of ["bat", "bx"]) if (o.fmt === "trio" && o.datas[g] && o.val(g + "_ag").on && !o.val(g + "_gr").on) agenda.push({ m: o.name, i: g === "bat" ? "bateria" : "baixo", d: o.datas[g] });
-    const ord = ["grav", ...TRIO.map(s => s[0])], defs = [...TRIO, PIANO[0]].sort((a, b) => ord.indexOf(a[0]) - ord.indexOf(b[0]));
+    const ord = ["grav", ...TRIO.map(s => s[0])], defs = [...TRIO, PIANO[0]].filter(s => !NOBOX.includes(s[0])).sort((a, b) => ord.indexOf(a[0]) - ord.indexOf(b[0]));
     const etapas = defs.map(s => { const L = all.filter(o => needs(o, s[0])); return { e: s[2], n: L.length, m: L.length <= 12 ? L.map(nome) : [] }; }).filter(x => x.n);
     const falta = o => o.checks.filter(c => REC.includes(c.id) && !c.on).length;
     const perto = all.filter(o => !o.gravada).sort((a, b) => falta(a) - falta(b)).slice(0, 8).map(o => ({ m: nome(o), p: o.next }));
