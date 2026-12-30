@@ -248,6 +248,7 @@ function startData() {
   }
   unsub.push(onSnapshot(query(collection(db, "songs"), orderBy("name")), s => {
     S.songs = s.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => norm(a.name).localeCompare(norm(b.name)) || fmtOf(a).localeCompare(fmtOf(b)) * -1);
+    if (S.songs.length && seenGet() === null) seenSet(S.songs.map(x => x.id)); // primeira vez neste aparelho: nada aparece como novo
     render();
   }, e => console.warn(e)));
   unsub.push(onSnapshot(collection(db, "users", S.user.uid, "playlists"), s => {
@@ -322,6 +323,22 @@ async function addExtToPlaylist(file) {
 async function forgetExt(id) {
   if (S.playlists.some(p => (p.items || []).includes(id))) return;
   try { await extDel(id); } catch (e) {} S.extHere.delete(id);
+}
+
+/* ---------------- músicas novas ---------------- */
+// Cada aparelho guarda as músicas que já viu. Música cadastrada depois disso aparece com o selo Nova
+// e num aviso no topo do catálogo, até a assinante abrir a música ou tocar em Já vi.
+const seenGet = () => { try { const v = ls.get("cp-seen"); return v ? new Set(JSON.parse(v)) : null; } catch (e) { return null; } };
+const seenSet = ids => ls.set("cp-seen", JSON.stringify([...new Set(ids)]));
+const markSeen = ids => { const v = seenGet() || new Set(); ids.forEach(i => v.add(i)); seenSet([...v]); };
+const newSongs = () => { if (S.isAdmin) return []; const v = seenGet(); return v ? S.songs.filter(x => !v.has(x.id)) : []; };
+function newSongsBanner() {
+  const L = newSongs(); if (!L.length) return "";
+  return `<div class="card" style="border-color:var(--bronze);margin:10px 0;gap:8px">
+    <b>${L.length === 1 ? "Música nova no app" : L.length + " músicas novas no app"}</b>
+    <div class="list">${L.slice(0, 8).map(x => `<button class="row" data-a="open" data-id="${x.id}"><span class="name">${esc(x.name)}</span><span class="meta">${fmtPill(x)}</span></button>`).join("")}</div>
+    ${L.length > 8 ? `<p class="small muted" style="margin:0">E mais ${L.length - 8}. Elas aparecem com o selo Nova na lista.</p>` : ""}
+    <div class="hrow"><button class="btn sm ghost" data-a="seenall">Já vi</button></div></div>`;
 }
 
 /* ---------------- pedido de música ---------------- */
@@ -483,16 +500,17 @@ function viewCatalog() {
     <input class="search" id="q" type="search" placeholder="Buscar música" aria-label="Buscar música" value="${esc(S.query)}">
     ${S.songs.length ? `<div class="tabs" role="tablist" style="margin-top:10px">${[["all", "Todas", S.songs.length], ["trio", "Trio", count("trio")], ["piano", "Piano", count("piano")]].map(([v, l, n]) => `<button role="tab" aria-selected="${S.filter === v}" data-a="filter" data-f="${v}">${l} (${n})</button>`).join("")}</div>` : ""}`;
   html += untilBanner();
+  html += newSongsBanner();
   html += newsBanner();
   if (!navigator.onLine) html += `<p class="note">Sem internet: só as músicas salvas no aparelho tocam.</p>`;
   if (!S.songs.length) html += `<p class="muted">${S.isAdmin ? "Nenhuma música ainda. Abra o Painel da Janaine, na aba Conta, para cadastrar a primeira." : "As músicas estão chegando. Volte em breve."}</p>`;
-  let last = "";
+  let last = ""; const isNew = new Set(newSongs().map(x => x.id));
   list.forEach(s => {
     const L = norm(s.name)[0].toUpperCase();
     if (L !== last) { if (last) html += `</div>`; html += `<div class="letter">${L}</div><div class="list">`; last = L; }
     const k = keyOf(s); const off = S.saved.has(s.id + "|" + k);
     html += `<button class="row ${available(s.id) ? "" : "locked"}" data-a="open" data-id="${s.id}"><span class="name">${esc(s.name)}</span>
-      <span class="meta">${fmtPill(s)}${off ? `<span class="pill ok">Offline</span>` : ""}<span class="pill brass">${esc(k)}</span></span></button>`;
+      <span class="meta">${isNew.has(s.id) ? `<span class="pill warn">Nova</span>` : ""}${fmtPill(s)}${off ? `<span class="pill ok">Offline</span>` : ""}<span class="pill brass">${esc(k)}</span></span></button>`;
   });
   if (last) html += `</div>`;
   if (S.songs.length && !list.length) html += `<p class="muted">Nenhuma música encontrada${S.filter !== "all" ? " em " + FMT[S.filter] : ""}.</p>`;
@@ -1126,7 +1144,8 @@ document.addEventListener("click", async e => {
   const a = el.dataset.a;
   try {
     if (a === "nav") { S.view = el.dataset.v; S.addTo = false; S.showKeys = false; if (S.view === "admin") { S.adminData = null; adminForm = null; } mountedKey = null; render(); window.scrollTo(0, 0); }
-    else if (a === "open") { S.songId = el.dataset.id; S.view = "song"; S.tab = "video"; S.sheetIdx = 0; S.showKeys = false; S.addTo = false; mountedKey = null; render(); window.scrollTo(0, 0); }
+    else if (a === "seenall") { markSeen(S.songs.map(x => x.id)); render(); }
+    else if (a === "open") { markSeen([el.dataset.id]); S.songId = el.dataset.id; S.view = "song"; S.tab = "video"; S.sheetIdx = 0; S.showKeys = false; S.addTo = false; mountedKey = null; render(); window.scrollTo(0, 0); }
     else if (a === "tab") { S.tab = el.dataset.t; render(); }
     else if (a === "showkeys") { S.showKeys = !S.showKeys; render(); }
     else if (a === "newthread") { const uid = $("newThread") && $("newThread").value; if (!uid) return toast("Escolha a assinante."); S.thread = uid; S.view = "admthread"; S.supDraft = ""; supFile = null; render(); window.scrollTo(0, 0); }
